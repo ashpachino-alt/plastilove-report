@@ -61,6 +61,8 @@ def build_message(res: dict, period: str, asof: str = None) -> str:
     L.append(f"− налог УСН 6%: {_f(oz['tax'])} ₽ (база по реализации {_f(oz['tax_base'])})")
     if oz.get("tax_note"):
         L.append(oz["tax_note"])
+    if oz.get("vat"):
+        L.append(f"− НДС 5% (с 01.12, резерв владельца): {_f(oz['vat'])} ₽")
     L.append(f"− завод: {_f(oz['factory'])} ₽")
     L.append(f"− короб: {_f(oz['pack'])} ₽")
     L.append(f"= до команды: {_f(oz['before_team'])} ₽")
@@ -71,7 +73,8 @@ def build_message(res: dict, period: str, asof: str = None) -> str:
         L.append(f"− команда: {_f(oz['team'])} ₽ (оклад)")
         L.append(f"   KPI резерв: {_f(kpi['total'])} ₽ (опт {_f(kpi['opt'])} + объём {_f(kpi['volume'])})")
     L.append("")
-    L.append(f"💸 Долг налоговой: {_f(oz['tax'])} ₽ · заводу: {_f(oz['factory'])} ₽")
+    L.append(f"💸 Долг налоговой: {_f(oz['tax'] + oz.get('vat', 0))} ₽ (УСН {_f(oz['tax'])}"
+              + (f" + НДС {_f(oz['vat'])}" if oz.get("vat") else "") + f") · заводу: {_f(oz['factory'])} ₽")
 
     top = [r for r in oz["by_sku"] if r["net_units"] > 0][:5]
     if top:

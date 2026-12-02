@@ -7,7 +7,9 @@ ozon_skumap.json (sku → артикул), ozon_types.json (справочник
 
 Логика (инструкция проекта):
   чистые выкупы → чистые продажи → выплаты Ozon → опт = выплаты / выкупы
-  → − налог УСН 6% (база = «реализовано» + «выплаты от партнёров», как в Отчёте о реализации) → − завод (по группам SKU)
+  → − налог УСН 6% (база = «реализовано» + «выплаты от партнёров», как в Отчёте о реализации)
+  → − НДС 5% сверху (с 01.12.2026, от той же базы — собственный резерв владельца,
+  Ozon его отдельной строкой не удерживает) → − завод (по группам SKU)
   → − транспортный короб (корпусные SKU) → − команда (оклад 70 000;
   KPI — резерв, в команду только при финальном закрытии) = деньги владельца.
 
@@ -40,6 +42,8 @@ from collections import defaultdict
 from pathlib import Path
 
 TAX_RATE = 0.06          # УСН 6% «доходы»: база = Отчёт о реализации Ozon
+VAT_RATE = 0.05          # НДС 5% сверху с 01.12.2026, от той же базы — резерв владельца,
+                         # Ozon его отдельно не удерживает, это наше собственное обязательство
 OZON_SALARY = 70_000
 BOX_PER_UNIT = 7          # транспортный короб 45 ₽ / 6 компл, только корпусные SKU
 COST_CORPUS = 250         # совместимость со старым run_daily/report
@@ -274,9 +278,12 @@ def compute_ozon(accruals, skumap=None, types=None, final=False) -> dict:
     opt = round(payout / net_units, 2) if net_units else 0
     tax_base = round(realized + partners, 2)
     tax = round(tax_base * TAX_RATE, 2)
+    # НДС 5% сверху с 01.12.2026 — собственный резерв владельца (Ozon это не
+    # удерживает сам), от той же базы, что и УСН. Только на период после 01.12.
+    vat = round(tax_base * VAT_RATE, 2) if new_format_seen else 0
     kpi = ozon_kpi(net_sales, payout, sku_rows, net_units)
     team = OZON_SALARY + (kpi["total"] if final else 0)
-    before_team = round(payout - tax - factory - pack, 2)
+    before_team = round(payout - tax - vat - factory - pack, 2)
     owner = round(before_team - team, 2)
 
     deductions = sorted(((k, round(v, 2)) for k, v in lines.items() if abs(v) >= 0.5),
@@ -287,7 +294,7 @@ def compute_ozon(accruals, skumap=None, types=None, final=False) -> dict:
         "net_sales": net_sales, "payout": payout, "opt": opt,
         "ads": round(ads, 2), "crossdock": round(crossdock, 2),
         "tax": tax, "tax_base": tax_base, "tax_realized": round(realized, 2),
-        "tax_partners": round(partners, 2), "factory": factory, "pack": pack,
+        "tax_partners": round(partners, 2), "vat": vat, "factory": factory, "pack": pack,
         "salary": OZON_SALARY, "kpi": kpi, "kpi_in_team": final, "team": team,
         "before_team": before_team, "owner": owner,
         "unit_profit": round(owner / net_units, 2) if net_units else 0,
@@ -326,6 +333,8 @@ def print_report(res: dict):
     print(f"  − налог УСН 6%:  {_f(oz['tax'])} ₽  (база {_f(oz['tax_base'])} = реализовано {_f(oz['tax_realized'])} + партнёры {_f(oz['tax_partners'])})")
     if oz.get("tax_note"):
         print(f"    {oz['tax_note']}")
+    if oz.get("vat"):
+        print(f"  − НДС 5% (с 01.12): {_f(oz['vat'])} ₽  (резерв владельца, Ozon не удерживает)")
     print(f"  − завод:         {_f(oz['factory'])} ₽  " +
           " · ".join(f"{g} {d['net_units']}×{d['cost']}" for g, d in oz["groups"].items()))
     print(f"  − короб:         {_f(oz['pack'])} ₽")
