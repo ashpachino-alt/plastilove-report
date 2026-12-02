@@ -59,6 +59,8 @@ def build_message(res: dict, period: str, asof: str = None) -> str:
     L.append(f"• <b>Опт: {oz['opt']:.0f} ₽/шт</b> — {_opt_zone(oz['opt'])}")
     L.append("")
     L.append(f"− налог УСН 6%: {_f(oz['tax'])} ₽ (база по реализации {_f(oz['tax_base'])})")
+    if oz.get("tax_note"):
+        L.append(oz["tax_note"])
     L.append(f"− завод: {_f(oz['factory'])} ₽")
     L.append(f"− короб: {_f(oz['pack'])} ₽")
     L.append(f"= до команды: {_f(oz['before_team'])} ₽")

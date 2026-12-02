@@ -16,6 +16,22 @@ ozon_skumap.json (sku → артикул), ozon_types.json (справочник
 
 Использование:
   python compute.py --raw raw/2026-09 [--final] [--json out.json]
+
+── Смена формата commission у Ozon с 01.12.2026 ────────────────────────────
+Эндпоинт /v1/finance/accrual/by-day не менялся, поменялся СМЫСЛ полей внутри
+posting.products[].commission:
+  • до 01.12: sale_commission заполнен (не null), sale_amount == seller_price,
+    поле commission уже содержит реальную комиссию (~52% от seller_price);
+    bonus — отдельный бонус покупателю за счёт Ozon, в total_amount продавца
+    не входит.
+  • с 01.12: sale_commission == null, sale_amount ≈ половина seller_price
+    (цена покупателя + соинвест), commission почти ноль, а bonus уже входит
+    в total_amount. Реальная комиссия = (sale_amount + commission + bonus) −
+    seller_price×quantity (проверено на реальных данных — даёт те же ~52%).
+compute_ozon() сама определяет режим по sale_commission и всегда считает
+выручку от seller_price (а не от sale_amount напрямую), поэтому работает
+одинаково корректно по обе стороны 01.12.2026. total_amount (= выплата)
+эта смена не затронула.
 """
 
 import argparse
@@ -103,7 +119,11 @@ def ozon_kpi(net_sales: float, payout: float, sku_rows: list, net_units: int) ->
         u = r["net_units"]
         if u <= 0:
             continue
-        fact = (r["net_sales"] / u) * (1 - expense_rate)
+        # Опт факт по SKU — напрямую из уже посчитанного r["opt"] (выплаты по SKU,
+        # с учётом доли общих удержаний, распределённой пропорционально выручке),
+        # а не через expense_rate × выручку: средний expense_rate по всему каналу
+        # не отражает, сколько реально удержано с конкретного SKU.
+        fact = r["opt"]
         plan = PLAN_OVERRIDE.get(r["offer"], GROUPS[r["group"]]["plan"])
         diff = (fact - plan) * u
         diff_total += diff
@@ -143,6 +163,7 @@ def compute_ozon(accruals, skumap=None, types=None, final=False) -> dict:
     ads = crossdock = 0.0
     sku = defaultdict(lambda: {"sold": 0, "ret": 0, "net_sales": 0.0, "payout": 0.0})
     schemes = defaultdict(lambda: {"net_units": 0, "net_sales": 0.0})
+    new_format_seen = False  # хотя бы одна строка commission в формате после 01.12.2026
 
     def add_line(type_id, value):
         nonlocal ads, crossdock
@@ -162,19 +183,31 @@ def compute_ozon(accruals, skumap=None, types=None, final=False) -> dict:
                 q = pr.get("quantity") or 0
                 c = pr.get("commission")
                 if c:
-                    sa = _amt(c.get("sale_amount"))
-                    com = _amt(c.get("commission"))
+                    seller_price = _amt(c.get("seller_price"))
                     realized += _amt(c.get("sale_price"))
                     partners += _amt(c.get("coinvestment"))
-                    if sa > 0:
-                        sold_units += q; gross += sa; sku[s]["sold"] += q
+
+                    revenue = seller_price * q
+                    if c.get("sale_commission") is not None:
+                        # до 01.12.2026 — поле commission уже верное (bonus сюда не входит)
+                        com = _amt(c.get("commission"))
+                    else:
+                        # с 01.12.2026 — Ozon поменял смысл полей, считаем по формуле
+                        new_format_seen = True
+                        sale_amount = _amt(c.get("sale_amount"))
+                        commission = _amt(c.get("commission"))
+                        bonus = _amt(c.get("bonus"))
+                        com = (sale_amount + commission + bonus) - revenue
+
+                    if seller_price > 0:
+                        sold_units += q; gross += revenue; sku[s]["sold"] += q
                         schemes[sch]["net_units"] += q
-                    elif sa < 0:
-                        ret_units += q; ret_sum += -sa; sku[s]["ret"] += q
+                    elif seller_price < 0:
+                        ret_units += q; ret_sum += -revenue; sku[s]["ret"] += q
                         schemes[sch]["net_units"] -= q
-                    sku[s]["net_sales"] += sa
-                    sku[s]["payout"] += sa + com
-                    schemes[sch]["net_sales"] += sa
+                    sku[s]["net_sales"] += revenue
+                    sku[s]["payout"] += revenue + com
+                    schemes[sch]["net_sales"] += revenue
                     lines["Вознаграждение Ozon (комиссия)"] += com
                 d = pr.get("delivery")
                 if d:
@@ -262,6 +295,12 @@ def compute_ozon(accruals, skumap=None, types=None, final=False) -> dict:
         "by_scheme": {k: {"net_units": v["net_units"], "net_sales": round(v["net_sales"], 2)}
                       for k, v in schemes.items()},
         "accruals_count": len(accruals),
+        "tax_note": (
+            "⚠️ формат начислений Ozon изменился с 01.12.2026 — налоговая база "
+            "(«реализовано» + «выплаты от партнёров») считается как раньше, "
+            "но требует сверки с бухгалтером"
+            if new_format_seen else None
+        ),
     }
 
 
@@ -285,6 +324,8 @@ def print_report(res: dict):
     print(f"  выплаты Ozon:    {_f(oz['payout'])} ₽  (реклама внутри: {_f(-oz['ads'])} ₽, кросс-докинг: {_f(-oz['crossdock'])} ₽)")
     print(f"  ОПТ:             {oz['opt']:.2f} ₽/шт")
     print(f"  − налог УСН 6%:  {_f(oz['tax'])} ₽  (база {_f(oz['tax_base'])} = реализовано {_f(oz['tax_realized'])} + партнёры {_f(oz['tax_partners'])})")
+    if oz.get("tax_note"):
+        print(f"    {oz['tax_note']}")
     print(f"  − завод:         {_f(oz['factory'])} ₽  " +
           " · ".join(f"{g} {d['net_units']}×{d['cost']}" for g, d in oz["groups"].items()))
     print(f"  − короб:         {_f(oz['pack'])} ₽")
